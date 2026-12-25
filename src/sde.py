@@ -104,12 +104,9 @@ class VESDE(SDE):
 
     def reverse_drift_diffusion(self, x, t, score):
         sig = self.sigma(t).view(-1, *([1] * (x.ndim - 1)))
-        # d[σ_t^2]/dt via finite diff (could derive analytically per schedule)
-        dt = 1e-3
-        sig_p = self.sigma((t + dt).clamp(max=1.0)).view_as(sig)
-        d_sig2 = (sig_p ** 2 - sig ** 2) / dt
-        drift = -d_sig2 * score
-        g = torch.sqrt(d_sig2.clamp(min=0))
+        # g^2 = σ_t^2, consistent with the marginal variance ∫_0^t σ_s^2 ds
+        drift = -sig ** 2 * score
+        g = sig
         return drift, g
 
 
@@ -131,7 +128,7 @@ class VPSDE(SDE):
 
     def reverse_drift_diffusion(self, x, t, score):
         sig = self.sigma(t).view(-1, *([1] * (x.ndim - 1)))
-        drift = sig ** 2 * (score - 0.5 * x)
+        drift = -sig ** 2 * (score + 0.5 * x)
         g = sig
         return drift, g
 
@@ -186,11 +183,8 @@ class CEVSDE(SDE):
         sig = self.sigma(t).view(-1, *([1] * (x.ndim - 1)))
         scale = torch.exp((gamma - 1) * x)
         eff = sig * scale
-        dt = 1e-3
-        sig_p = self.sigma((t + dt).clamp(max=1.0)).view_as(sig)
-        d_sig2 = ((sig_p * scale) ** 2 - eff ** 2) / dt
-        drift = -d_sig2 * score
-        g = torch.sqrt(d_sig2.clamp(min=0))
+        drift = -eff ** 2 * score
+        g = eff
         return drift, g
 
 

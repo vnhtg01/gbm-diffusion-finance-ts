@@ -80,18 +80,22 @@ def train(model: nn.Module, sde: SDE, loader: DataLoader, *, lr: float,
 @torch.no_grad()
 def sample(model: nn.Module, sde: SDE, shape: tuple[int, int, int], *,
            n_steps: int = 2000, device: str = "cuda",
-           x0_cond: torch.Tensor | None = None) -> torch.Tensor:
+           x0_cond: torch.Tensor | None = None,
+           data_std: float = 1.0) -> torch.Tensor:
     """Reverse-time Euler sampler.
 
-    shape = (B, 1, L). For VE/GBM, initial sample ~ N(0, σ_T^2 I); we set
+    shape = (B, 1, L). The initial sample is drawn from the Gaussian
+    approximation of p_T, including the variance of the data (data_std = 1
+    because build_dataset normalizes returns per ticker). We set
     the first log-price entry to x0_cond[:, 0, 0] if provided, so the
     generated trajectory anchors to a realistic starting log-price.
     """
     model.eval().to(device)
     B, C, L = shape
     t_T = torch.ones(B, device=device) * sde.cfg.T
-    _, std_T = sde.marginal(torch.zeros(B, C, L, device=device), t_T)
-    std_T = std_T.view(-1, 1, 1)
+    # marginal of a data point at data_std gives (signal scale, noise std) at T
+    mean_T, std_T = sde.marginal(torch.full((B, C, L), data_std, device=device), t_T)
+    std_T = torch.sqrt(mean_T ** 2 + std_T.view(-1, 1, 1) ** 2)
     x = std_T * torch.randn(B, C, L, device=device)
     if x0_cond is not None:
         x[:, :, 0] = x0_cond[:, :, 0].to(device)

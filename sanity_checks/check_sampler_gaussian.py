@@ -1,65 +1,54 @@
-"""Sanity check of the reverse samplers in src/sde.py with an ANALYTIC score.
+"""Sanity check of the reverse sampler (src/diffusion.py, src/sde.py) with an
+ANALYTIC score.
 
-Idea: if the data are x0 ~ N(0, s0^2), the exact score of the training marginal
+Idea: if the data are x0 ~ N(0, 1), the exact score of the training marginal
 p_t is known in closed form. Plugging that exact score into a correct reverse
-sampler must give back std ~= s0. Any deviation comes from the sampler itself,
+sampler must give back std ~= 1. Any deviation comes from the sampler itself,
 not from the neural network.
 
-Run:  python sanity_checks/check_sampler_gaussian.py      (numpy only, ~10 s)
+Run:  python sanity_checks/check_sampler_gaussian.py      (needs torch)
+Exits with status 1 if a std is off by more than TOL.
 """
-import math
-import numpy as np
+import sys
+from pathlib import Path
 
-rng = np.random.default_rng(0)
-SMIN, SMAX, T, S0, B, N = 0.01, 1.0, 1.0, 1.0, 20000, 2000
+import torch
+from torch import nn
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-def sig(t, kind):
-    if kind == "cosine":
-        return SMIN + (SMAX - SMIN) * (1 - np.cos(math.pi * t)) / 2
-    if kind == "exponential":
-        return SMIN * (SMAX / SMIN) ** t
-    return np.sqrt(SMIN ** 2 + t * (SMAX ** 2 - SMIN ** 2))
+from src.diffusion import sample
+from src.sde import SDEConfig, build_sde
 
-
-def intvar(t, kind, n=2000):            # same as integrated_variance in src/sde.py
-    s = np.linspace(0, t, n)
-    return np.trapezoid(sig(s, kind) ** 2, s)
+TOL = 0.05
 
 
-def ve_sampler(kind, g2_rule, init):
-    ts = np.linspace(T, 1e-3, N + 1)
-    vT = intvar(T, kind)
-    x = (np.sqrt(vT) if init == "repo" else np.sqrt(S0 ** 2 + vT)) * rng.standard_normal(B)
-    for i in range(N):
-        t, dt = ts[i], ts[i + 1] - ts[i]
-        score = -x / (S0 ** 2 + intvar(t, kind))                 # exact score of training marginal
-        if g2_rule == "repo":                                    # d(sigma_t^2)/dt, as in VESDE
-            tp = min(t + 1e-3, 1.0)
-            g2 = max((sig(tp, kind) ** 2 - sig(t, kind) ** 2) / 1e-3, 0.0)
-        else:                                                    # g^2 = sigma_t^2, consistent with marginal
-            g2 = sig(t, kind) ** 2
-        x = x - g2 * score * dt + np.sqrt(g2 * -dt) * rng.standard_normal(B)
-    return x.std()
+class ExactScore(nn.Module):
+    """Score of p_t when x0 ~ N(0, 1): -x / Var(x_t)."""
 
+    def __init__(self, sde):
+        super().__init__()
+        self.sde = sde
 
-def vp_sampler(kind, sign_as_repo):
-    ts = np.linspace(T, 1e-3, N + 1)
-    x = rng.standard_normal(B)
-    for i in range(N):
-        t, dt = ts[i], ts[i + 1] - ts[i]
-        a = math.exp(-intvar(t, kind))
-        score = -x / (a * S0 ** 2 + 1 - a)
-        g2 = sig(t, kind) ** 2
-        drift = g2 * (score - 0.5 * x) if sign_as_repo else -g2 * (score + 0.5 * x)
-        x = x + drift * dt + np.sqrt(g2 * -dt) * rng.standard_normal(B)
-    return x.std()
+    def forward(self, x, t):
+        mean, std = self.sde.marginal(torch.ones_like(x), t)
+        return -x / (mean ** 2 + std.view(-1, 1, 1) ** 2)
 
 
 if __name__ == "__main__":
-    print(f"target std = {S0}")
-    for k in ["linear", "exponential", "cosine"]:
-        print(f"VE/GBM {k:11s} int.var(T)={intvar(T, k):.3f} | repo sampler: {ve_sampler(k, 'repo', 'repo'):.3f}"
-              f" | repo drift + full prior: {ve_sampler(k, 'repo', 'full'):.3f}"
-              f" | consistent drift + full prior: {ve_sampler(k, 'ok', 'full'):.3f}")
-    print(f"VP cosine: repo sign {vp_sampler('cosine', True):.3f} | corrected sign {vp_sampler('cosine', False):.3f}")
+    torch.manual_seed(0)
+    failed = False
+    print("target std = 1.000")
+    for kind in ["ve", "vp", "gbm"]:
+        for schedule in ["linear", "exponential", "cosine"]:
+            sde = build_sde(SDEConfig(type=kind, schedule=schedule,
+                                      sigma_min=0.01, sigma_max=1.0))
+            # one series of length 4000 per batch element would share t anyway,
+            # so a small batch with long series is enough and fast
+            x = sample(ExactScore(sde), sde, (16, 1, 1000), n_steps=1000,
+                       device="cpu")
+            std = x.std().item()
+            ok = abs(std - 1) <= TOL
+            failed |= not ok
+            print(f"{kind:4s} {schedule:12s} std = {std:.3f}  {'OK' if ok else 'FAIL'}")
+    sys.exit(int(failed))
