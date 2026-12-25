@@ -8,6 +8,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,11 @@ def override(cfg: dict, args) -> dict:
     return cfg
 
 
+def collate_windows(batch):
+    # module-level so DataLoader workers can pickle it (required on macOS/Windows)
+    return torch.stack([b[0] for b in batch])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/default.yaml")
@@ -67,7 +73,7 @@ def main():
     ds = TensorDataset(torch.from_numpy(windows.astype(np.float32)))
     loader = DataLoader(ds, batch_size=cfg["train"]["batch_size"], shuffle=True,
                         drop_last=True, num_workers=cfg["train"]["num_workers"],
-                        collate_fn=lambda batch: torch.stack([b[0] for b in batch]))
+                        collate_fn=collate_windows)
 
     sde_cfg = SDEConfig(
         type=cfg["sde"]["type"],
@@ -92,7 +98,9 @@ def main():
     tag = args.tag or f"{spec.universe}_{sde_cfg.type}_{sde_cfg.schedule}"
     ckpt_path = ckpt_dir / f"{tag}.pt"
 
-    device = cfg["train"]["device"] if torch.cuda.is_available() else "cpu"
+    # DEVICE=mps|cuda|cpu overrides the config (e.g. Apple Silicon GPU)
+    device = os.environ.get("DEVICE") or (
+        cfg["train"]["device"] if torch.cuda.is_available() else "cpu")
     print(f"training on {device} → {ckpt_path}")
 
     train(model, sde, loader,

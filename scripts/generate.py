@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 import numpy as np
@@ -42,7 +43,7 @@ def main():
     state = torch.load(args.ckpt, map_location="cpu")
     model.load_state_dict(state["model"])
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = os.environ.get("DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
     L = cfg["data"]["seq_len"]
     out = sample(model, sde, (args.n_samples, 1, L),
                  n_steps=cfg["sde"]["N_reverse"], device=device)
