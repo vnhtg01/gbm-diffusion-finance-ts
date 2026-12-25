@@ -15,14 +15,16 @@ Reproduction et extension de **Kim, Choi, Kim (2025)** — *A diffusion-based ge
    - [Option A — CPU](#option-a--reproduction-cpu-recommandée-pour-tester-sans-gpu)
    - [Option B — GPU](#option-b--test-et-reproduction-sur-gpu)
    - [Option C — Pipeline manuel](#option-c--pipeline-manuel-pas-à-pas)
-5. [Reproduction complète du papier](#reproduction-complète-du-papier)
-6. [Dataset alternatif : CAC 40](#dataset-alternatif--cac-40-actions-françaises)
-7. [Extensions](#extensions)
-8. [Configuration](#configuration)
-9. [Métriques d&#39;évaluation](#métriques-dévaluation)
-10. [Pièges courants](#pièges-courants)
-11. [Équipe](#équipe)
-12. [Références](#références)
+5. [Nos résultats](#nos-résultats-version-réduite)
+6. [Reproduction complète du papier](#reproduction-complète-du-papier)
+7. [Dataset alternatif : CAC 40](#dataset-alternatif--cac-40-actions-françaises)
+8. [Extensions](#extensions)
+9. [Configuration](#configuration)
+10. [Métriques d&#39;évaluation](#métriques-dévaluation)
+11. [Limites connues](#limites-connues)
+12. [Pièges courants](#pièges-courants)
+13. [Équipe](#équipe)
+14. [Références](#références)
 
 ---
 
@@ -35,6 +37,29 @@ Le papier de Kim *et al.* (2025) propose un modèle génératif par diffusion d�
 - **Effet de levier** (corrélation négative persistante entre rendements et volatilité future).
 
 Le réseau de score suit l'architecture **CSDI Transformer** (Tashiro *et al.*, 2021) : 128 canaux convolutifs, 256 dimensions d'embedding de diffusion, 64 dimensions d'embedding de caractéristiques, 4 blocs résiduels à portes.
+
+![Les trois faits stylisés mesurés sur des actions réelles du S&P 500](assets/stylized_facts_real.png)
+
+*Les trois faits stylisés sur des données **réelles** (20 grandes capitalisations du S&P 500 de `cpu_small.yaml`, historique Yahoo de 1980 à décembre 2026, fenêtres L=2048, rendements normalisés par ticker). Ce sont les propriétés que le modèle doit reproduire ; la figure ne contient aucune série synthétique. Le panneau de droite est tracé sans le terme constant soustrait par le code (voir [Métriques](#métriques-dévaluation)).*
+
+### Vue d'ensemble du pipeline
+
+```mermaid
+flowchart LR
+    A["Prix yfinance"] --> B["Rendements log normalisés<br/>fenêtres glissantes"]
+    B --> C["SDE avant<br/>VE / VP / MBG"]
+    C --> D["Réseau de score CSDI<br/>perte DSM"]
+    D --> E["SDE inverse<br/>Euler-Maruyama"]
+    E --> F["Séries synthétiques"]
+    B --> G["Faits stylisés<br/>réel vs synthétique"]
+    F --> G
+```
+
+### Schedules de bruit
+
+<img src="assets/noise_schedules.png" alt="Schedules de bruit linéaire, exponentiel et cosinus" width="600">
+
+Les deux figures se régénèrent avec `python scripts/make_readme_figures.py`.
 
 Le présent dépôt implémente :
 
@@ -49,7 +74,7 @@ Le présent dépôt implémente :
 ## Structure du projet
 
 ```
-Projet_ML_in_Finance/
+gbm-diffusion-finance-ts/
 ├── README.md                   # Ce fichier
 ├── requirements.txt            # Dépendances Python
 ├── LICENSE
@@ -71,6 +96,7 @@ Projet_ML_in_Finance/
 │   └── plotting.py             # Figures comparatives
 │
 ├── scripts/                    # Points d'entrée en ligne de commande
+│   ├── make_readme_figures.py  # Figures du README (assets/)
 │   ├── train.py                # Entraînement d'un modèle
 │   ├── generate.py             # Génération d'échantillons synthétiques
 │   ├── evaluate.py             # Calcul des faits stylisés et figures
@@ -79,6 +105,9 @@ Projet_ML_in_Finance/
 │   ├── reproduce_cac40_all.sh  # CAC 40  — grille 3×3 complète (GPU)
 │   └── reproduce_cac40.sh      # CAC 40  — 3 configurations clés (CPU)
 │
+├── assets/                     # Images du README
+├── docs/                       # Notes de reproduction
+├── sanity_checks/              # Test analytique des échantillonneurs inverses
 ├── notebooks/                  # Notebooks d'analyse exploratoire
 ├── data/
 │   ├── raw/                    # Données brutes yfinance (non versionnées)
@@ -106,8 +135,8 @@ Les fichiers volumineux (données, points de contrôle, échantillons, figures) 
 
 ```bash
 # 1. Cloner le dépôt
-git clone <URL_DU_DEPOT>
-cd <PROJET>
+git clone https://github.com/vnhtg01/gbm-diffusion-finance-ts.git
+cd gbm-diffusion-finance-ts
 
 # 2. Créer un environnement virtuel isolé
 python -m venv .venv
@@ -134,6 +163,7 @@ pip install -r requirements.txt
 | `pyyaml`     | Lecture des configurations                 |
 | `einops`     | Réarrangements tensoriels dans le modèle |
 | `tqdm`       | Barres de progression                      |
+| `pyarrow`    | Cache des prix au format parquet          |
 
 ---
 
@@ -158,6 +188,12 @@ Cela exécute dans l'ordre :
 
 Dès qu'un modèle termine (~50 min à 2 h selon la config), sa figure est disponible — plus besoin d'attendre la fin des trois runs pour voir un résultat. Le script est **resumable** : checkpoints, samples et figures déjà présents sont automatiquement skippés, donc une relance après interruption reprend là où elle s'est arrêtée.
 
+Sur un Mac Apple Silicon, le GPU intégré (MPS) est nettement plus rapide que le CPU :
+
+```bash
+DEVICE=mps bash scripts/reproduce_cpu.sh
+```
+
 Pour un test rapide (quelques minutes) :
 
 ```bash
@@ -166,7 +202,7 @@ EPOCHS=50 bash scripts/reproduce_cpu.sh
 
 ### Option B — Test et reproduction sur GPU
 
-Le papier a été entraîné sur GPU (L=2048, 1000 epochs). Si vous disposez d'une carte CUDA, procédez par paliers croissants pour valider l'installation avant de lancer la grille complète.
+Le papier a été entraîné sur GPU (L=2048, 1000 epochs). Les configs GPU du dépôt (`paper.yaml`, `paper_cac40.yaml`) sont réglées sur **100 epochs** pour limiter le budget de calcul ; utiliser `EPOCHS=1000` (scripts `reproduce_*.sh`) ou `--epochs 1000` (`train.py`) pour l'échelle du papier. Si vous disposez d'une carte CUDA, procédez par paliers croissants pour valider l'installation avant de lancer la grille complète.
 
 #### B.1 Vérifier que CUDA est disponible
 
@@ -216,8 +252,8 @@ Si `results/figures/smoke_gpu.png` est généré sans erreur, le pipeline GPU es
 Une seule configuration à l'échelle du papier (MBG + cosinus, la meilleure selon §4.2) :
 
 ```bash
-EPOCHS=300 python scripts/train.py --config configs/paper.yaml \
-    --sde gbm --schedule cosine --tag sp500_gbm_cosine
+python scripts/train.py --config configs/paper.yaml \
+    --sde gbm --schedule cosine --epochs 300 --tag sp500_gbm_cosine
 
 python scripts/generate.py --config configs/paper.yaml \
     --ckpt experiments/checkpoints/sp500_gbm_cosine.pt \
@@ -280,12 +316,37 @@ python scripts/evaluate.py \
 
 ---
 
+## Nos résultats (version réduite)
+
+Run de `reproduce_cpu.sh` avec `DEVICE=mps` sur Apple M5 : L=256, 300 epochs, réseau réduit, 20 grandes capitalisations du S&P 500, 120 séries générées par configuration, une seule graine par configuration.
+
+![Faits stylisés : données réelles et trois configurations générées](assets/cpu_reproduction.png)
+
+| Série             | Écart-type | α    | ACF de \|r\|, k=1 | Levier, k=1 |
+| ----------------- | ---------- | ---- | ----------------- | ----------- |
+| **Réel**          | 1,00       | 4,12 | 0,104             | −0,073      |
+| MBG + cosinus     | 0,98       | 6,13 | 0,048             | −0,020      |
+| MBG + exponentiel | 0,97       | 5,83 | 0,053             | −0,043      |
+| VE + cosinus      | 0,98       | 5,99 | 0,040             | −0,002      |
+
+La colonne « Levier » donne E[r_t r²_{t+1}] / E[r_t²]², **sans** le terme constant soustrait par le code. Le panneau de droite de la figure le soustrait : on ne peut donc pas y lire le signe de l'effet de levier. Au panneau central, les points alignés à 10⁻⁶ sont des autocorrélations négatives ou nulles, ramenées à ce plancher par le tracé.
+
+**Lecture :**
+
+- l'écart-type des séries générées est proche de celui des données ;
+- les faits stylisés ne sont **pas** correctement reproduits : les queues sont trop fines (α plus élevé que le réel) et le clustering de volatilité est environ deux fois plus faible à k=1 ;
+- ces résultats ne permettent **pas** de classer MBG et VE (voir [Limites connues](#limites-connues)) ;
+- à cette échelle, les valeurs ne sont pas comparables à celles du papier.
+
+---
+
 ## Reproduction complète du papier
 
 Pour la grille 3×3 complète (VE / VP / MBG × linéaire / exponentiel / cosinus) à l'échelle du papier :
 
 ```bash
-bash scripts/reproduce_all.sh
+bash scripts/reproduce_all.sh                # 100 epochs (valeur de paper.yaml)
+EPOCHS=1000 bash scripts/reproduce_all.sh    # échelle du papier
 ```
 
 Le script traite les 9 configurations **une par une, de bout en bout** : pour chaque (SDE, schedule) il enchaîne `train` → `generate` → `evaluate` et produit une figure dédiée `results/figures/sp500_<sde>_<schedule>.png` avant de passer à la suivante. Une fois les 9 modèles terminés, la figure agrégée 3×3 est écrite dans `results/figures/sp500_grid_3x3.png`.
@@ -334,7 +395,7 @@ Les deux flux peuvent s'exécuter côte à côte : **checkpoints, samples, fenê
 ### Spécificités du CAC 40
 
 - **40 constituants** (vs. ~500 pour le S&P 500) récupérés automatiquement via [`fetch_cac40_tickers`](src/data.py) (Wikipedia), avec fallback sur 20 blue-chips à long historique (AI.PA, BN.PA, MC.PA, OR.PA, SAN.PA, TTE.PA, …).
-- **Historique Yahoo** : la plupart des tickers `.PA` remontent à 1987–1988 → `min_years` est abaissé de **40 (papier) à 25** dans `cpu_cac40.yaml` et `paper_cac40.yaml`. Le reste des hyperparamètres est strictement identique au papier.
+- **Historique Yahoo** : la plupart des tickers `.PA` remontent à 1987–1988 → `min_years` est abaissé de **40 (papier)** à **25** dans `cpu_cac40.yaml` et à **20** dans `paper_cac40.yaml`. Les hyperparamètres du modèle de `paper_cac40.yaml` sont ceux du papier, avec 100 epochs au lieu de 1000.
 - **Pas de benchmark α dans le papier** : le rapport comparera la cohérence interne (MBG vs. VE, effet du schedule) et la proximité vis-à-vis du CAC 40 **réel**, sans référence paper-α.
 
 ### Flux CPU CAC 40 (≈ 2 h 30 sur i5)
@@ -356,7 +417,7 @@ Artefacts produits :
 
 ### Flux GPU paper-scale CAC 40 (grille 3×3 complète)
 
-Équivalent de l'Option B.4 / `reproduce_all.sh` mais sur le CAC 40. Exécute la grille complète **VE / VP / MBG × linéaire / exponentiel / cosinus** à L=2048 et 1000 epochs :
+Équivalent de l'Option B.4 / `reproduce_all.sh` mais sur le CAC 40. Exécute la grille complète **VE / VP / MBG × linéaire / exponentiel / cosinus** à L=2048, 100 epochs par défaut (`EPOCHS=1000` pour l'échelle du papier) :
 
 ```bash
 bash scripts/reproduce_cac40_all.sh
@@ -394,23 +455,27 @@ Vous pouvez exécuter par exemple `bash scripts/reproduce_cpu.sh` puis `bash scr
 
 ## Extensions
 
-Conformément aux consignes de validation du cours (*changer le jeu de données OU un choix de modélisation clé*), deux extensions sont implémentées :
+Conformément aux consignes de validation du cours (*changer le jeu de données OU un choix de modélisation clé*), deux extensions sont proposées :
 
 ### A. Changement de jeu de données : crypto-actifs
 
 Les crypto-monnaies présentent des queues encore plus lourdes que les actions.
 
+BTC et ETH ont un historique trop court pour L=2048 : il y a moins de fenêtres que la taille de batch (64) et, avec `drop_last=True`, aucun pas d'entraînement n'est effectué. Utiliser des fenêtres courtes et la config CPU (L=256, batch 32) :
+
 ```bash
 python -m src.data --universe crypto --tickers BTC-USD,ETH-USD \
-    --min-years 0 --seq-len 2048 --stride 400
+    --min-years 0 --seq-len 256 --stride 64
 
-python scripts/train.py --config configs/default.yaml \
+python scripts/train.py --config configs/cpu_small.yaml \
     --sde gbm --schedule cosine --universe crypto
 ```
 
-### B. Changement de modélisation : SDE CEV
+### B. Changement de modélisation : SDE CEV (implémentation partielle)
 
 Le modèle **Constant Elasticity of Variance** généralise le MBG via un paramètre γ ∈ {0,5 ; 0,7 ; 1,0} (γ = 1 correspond au MBG).
+
+> **État actuel** : l'entraînement n'utilise pas encore la dynamique CEV. La perte DSM s'appuie sur le noyau gaussien de la VE-SDE quel que soit γ, et la simulation `CEVSDE.euler_forward` n'est pas appelée. γ n'intervient que dans l'échantillonneur inverse. Les résultats obtenus avec `--sde cev` ne constituent donc pas une évaluation d'un modèle CEV.
 
 Dans `configs/default.yaml`, fixer :
 
@@ -435,13 +500,17 @@ Cinq fichiers YAML sont fournis dans `configs/` :
 
 | Fichier            | Univers    | Usage                                                                  |
 | -------------------- | ------------ | ------------------------------------------------------------------------ |
-| `paper.yaml`       | S&P 500    | Hyperparamètres verrouillés sur le papier (§4).**Ne pas modifier.** |
+| `paper.yaml`       | S&P 500    | Hyperparamètres du papier (§4), sauf 100 epochs et `min_years=30`     |
 | `cpu_small.yaml`   | S&P 500    | Version CPU réduite ~10× (L=256, 2 blocs, 300 epochs)                |
-| `paper_cac40.yaml` | CAC 40     | Miroir paper-scale adapté au CAC 40 (`min_years=25`)                  |
+| `paper_cac40.yaml` | CAC 40     | Miroir paper-scale adapté au CAC 40 (`min_years=20`, 100 epochs)      |
 | `cpu_cac40.yaml`   | CAC 40     | Version CPU réduite ~10× sur 20 blue-chips français                 |
 | `default.yaml`     | (flexible) | Configuration pour les extensions                                      |
 
+`reproduce_all.sh` prépare les données avec `--min-years 40`, quelle que soit la valeur de `paper.yaml` ; si le cache `.npz` n'existe pas encore, `train.py` utilise celle du YAML.
+
 ### Hyperparamètres du papier (§4)
+
+Valeurs du papier ; les configs GPU du dépôt s'en écartent sur le nombre d'epochs (100).
 
 
 | Paramètre                         | Valeur          |
@@ -465,18 +534,28 @@ Cinq fichiers YAML sont fournis dans `configs/` :
 
 Trois faits stylisés sont calculés par `src/stylized_facts.py` :
 
-1. **Queues lourdes** — exposant α estimé sur les 5 % supérieurs de |r_t| via `powerlaw.Fit`. Les estimateurs Hill et `powerlaw` peuvent différer de ± 0,5 ; le rapport inclut les deux.
+1. **Queues lourdes** — exposant α estimé sur les 5 % supérieurs de |r_t| via `powerlaw.Fit`. L'estimateur de Hill n'est utilisé qu'en repli, si `powerlaw` échoue ; les deux peuvent différer de ± 0,5.
 2. **Clustering de volatilité** — autocorrélation de |r_t| pour les décalages 1…1000, tracée en échelle log-log (décroissance en loi de puissance attendue).
 3. **Effet de levier** —
 
    $$
    L(k) = \frac{\mathbb{E}[r_t\, r_{t+k}^2 - r_t\, |r_t|^2]}{\mathbb{E}[|r_t|^2]^2}
-
    $$
 
-   pour k = 0…100 (valeurs négatives persistantes attendues).
+   pour k = 0…100. Par construction L(0) = 0. Le terme soustrait E[r_t³] est une constante : sur des rendements à asymétrie négative, il décale toute la courbe vers le haut, et L(k) peut être positif. La corrélation négative entre rendement et volatilité future se lit sur E[r_t r²_{t+k}] / E[r_t²]², tracé en tête de ce README.
 
 Le script `scripts/evaluate.py` produit un tableau comparatif α (nôtre vs papier) et une figure multi-panneaux superposant les courbes réelles et synthétiques.
+
+---
+
+## Limites connues
+
+**MBG et VE sont identiques dans ce code.** `GBMSDE` hérite de `VESDE` sans rien redéfinir, et les deux sont entraînés sur les mêmes rendements log normalisés. Une différence entre un run « MBG » et un run « VE » de même schedule ne reflète que l'aléa de l'entraînement et de l'échantillonnage (par exemple, levier de −0,020 contre −0,002 ci-dessus). Les comparaisons MBG / VE décrites dans ce README ne sont donc pas exploitables en l'état.
+
+**Résultats antérieurs à la correction de l'échantillonneur inverse.** Une version précédente de l'échantillonneur inverse ne restituait pas la bonne variance (VE, VP et MBG). Elle est corrigée, et `python sanity_checks/check_sampler_gaussian.py` le vérifie avec un score analytique. Conséquences :
+
+- les échantillons `results/samples_*.npy` produits auparavant sont à **régénérer**. Les scripts `reproduce_*.sh` sautent les fichiers existants : il faut donc les supprimer d'abord. Les checkpoints restent valables, l'entraînement n'étant pas concerné ;
+- les α synthétiques de [docs/sp500_reproduction_notes.md](docs/sp500_reproduction_notes.md) ont été obtenus avec l'ancien échantillonneur.
 
 ---
 
